@@ -135,7 +135,12 @@ impl<V: FhirVersion> Client<V> {
 	/// Run a request using the internal request settings, calling the auth
 	/// callback to retrieve a new Authorization header on `unauthtorized`
 	/// responses. Also adds the `X-Correlation-Id` header if not already present.
-	#[tracing::instrument(level = "info", skip_all, fields(x_correlation_id))]
+	#[tracing::instrument(level = "info", skip_all, fields(
+		x_correlation_id,
+		http.request.method,
+		url.full,
+		http.response.status_code,
+	))]
 	async fn run_request(
 		&self,
 		mut request: reqwest::RequestBuilder,
@@ -161,11 +166,13 @@ impl<V: FhirVersion> Client<V> {
 			.or_insert_with(make_uuid_header_value);
 		let x_correlation_id = correlation_id.to_str().ok().map(ToOwned::to_owned);
 		request = reqwest::RequestBuilder::from_parts(client, info_request);
-		tracing::Span::current().record("x_correlation_id", x_correlation_id);
+		let span = tracing::Span::current();
+		span.record("x_correlation_id", x_correlation_id);
+		span.record("http.request.method", req_method.as_str());
+		span.record("url.full", req_url.as_str());
 
 		// Try running the request
 		let mut request_settings = self.request_settings();
-		tracing::info!("Sending {req_method} request to {req_url} (potentially with retries)");
 		let mut response = request_settings
 			.make_request(request.try_clone().ok_or(Error::RequestNotClone)?)
 			.await?;
@@ -197,7 +204,7 @@ impl<V: FhirVersion> Client<V> {
 			response = request_settings.make_request(request).await?;
 		}
 
-		tracing::info!("Got response: {}", response.status());
+		tracing::Span::current().record("http.response.status_code", response.status().as_u16());
 
 		// Test server FHIR version in response, if configured to do so.
 		if self.0.error_on_version_mismatch

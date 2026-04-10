@@ -87,7 +87,13 @@ impl RequestSettings {
 	/// Make a HTTP request using the settings. Returns the response.
 	///
 	/// It is recommended to set the `X-Correlation-Id` header outside, for a whole transaction.
-	#[tracing::instrument(level = "debug", skip_all, fields(x_correlation_id, x_request_id))]
+	#[tracing::instrument(level = "debug", skip_all, fields(
+		x_correlation_id,
+		x_request_id,
+		http.request.method,
+		url.full,
+		http.response.status_code,
+	))]
 	pub(crate) async fn make_request(
 		&self,
 		mut request: reqwest::RequestBuilder,
@@ -132,18 +138,24 @@ impl RequestSettings {
 			.record("x_correlation_id", x_correlation_id)
 			.record("x_request_id", x_request_id);
 
+		// Record request attributes on the span.
+		let span = tracing::Span::current();
+		span.record("http.request.method", request.method().as_str());
+		span.record("url.full", request.url().as_str());
+
 		// Send the request, but retry on specific failures.
-		RetryIf::spawn(
+		let response = RetryIf::spawn(
 			strategy.take(self.retries),
 			async || {
-				tracing::debug!("Sending {} request to {}", request.method(), request.url());
 				let request = request.try_clone().ok_or(Error::RequestNotClone)?;
 				let response = client.execute(request).await?;
-				tracing::debug!("Got response: {}", response.status());
 				Ok(response)
 			},
 			Error::should_retry,
 		)
-		.await
+		.await?;
+
+		span.record("http.response.status_code", response.status().as_u16());
+		Ok(response)
 	}
 }
